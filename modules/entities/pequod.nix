@@ -1,4 +1,4 @@
-{ den, inputs, ... }:
+{ den, ... }:
 
 {
   den.hosts.aarch64-darwin.pequod = {
@@ -6,48 +6,13 @@
   };
 
   den.aspects.pequod = {
-    includes = [ den.aspects.platform-defaults ];
+    includes = [
+      den.aspects.platform-defaults
+      den.aspects.darwin-home
+      den.aspects.darwin-homebrew
+    ];
 
     darwin = {
-      imports = [
-        inputs.nix-homebrew.darwinModules.nix-homebrew
-        {
-          nix-homebrew = {
-            enable = true;
-            enableRosetta = true;
-            user = "alecrobertson";
-            autoMigrate = true;
-          };
-        }
-      ];
-
-      home-manager = {
-        useUserPackages = true;
-        # Back up colliding dotfiles on the first switch after migrating away
-        # from the standalone home (docs/runbooks/pequod-hm-migration.md).
-        backupFileExtension = "backup";
-
-        users.alecrobertson =
-          { osConfig, ... }:
-          {
-            # Den's unfree battery resolves with class "user" in host-user
-            # contexts and emits only to the OS class, so the integrated
-            # home's own pkgs (useGlobalPkgs is false) never see the
-            # allowlist. Mirror it from the host.
-            unfree.packages = osConfig.unfree.packages or [ ];
-          };
-      };
-
-      homebrew = {
-        enable = true;
-        # Disabled due to a `mas` issue
-        # https://github.com/nix-darwin/nix-darwin/issues/1627
-        # masApps = {
-        #   "1Password for Safari" = 1569813296;
-        #   Xcode = 497799835;
-        # };
-      };
-
       system = {
         # Used for backwards compatibility, please read the changelog before changing.
         stateVersion = 5;
