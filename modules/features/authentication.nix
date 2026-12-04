@@ -19,9 +19,28 @@
     };
 
     homeManager =
-      { pkgs, ... }:
+      {
+        config,
+        lib,
+        pkgs,
+        ...
+      }:
       {
         imports = [ inputs._1password-shell-plugins.hmModules.default ];
+
+        # hodor uses Windows' ssh.exe via WSL, so only darwin gets a managed config.
+        programs.ssh = {
+          enable = pkgs.stdenv.isDarwin;
+          enableDefaultConfig = false;
+          includes =
+            lib.optional config.services.colima.enable "${config.home.homeDirectory}/${config.services.colima.colimaHomeDir}/ssh_config"
+            ++ [
+              "~/.ssh/1Password/config"
+              # Client hosts; untracked, hand-managed. Ignored if missing.
+              "~/.ssh/config.local"
+            ];
+          settings."*".IdentityAgent = ''"~/.1password/agent.sock"'';
+        };
 
         # Shell plugins drive the 1Password GUI/CLI app integration, which
         # does not exist headless on Linux/WSL.
