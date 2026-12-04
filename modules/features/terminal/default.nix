@@ -1,6 +1,13 @@
 { ... }:
 
 {
+  # Rex.app (installed manually) puts its CLI on PATH via REX_BIN_DIR, but
+  # nix-darwin rebuilds PATH at shell start and drops it. Re-add it.
+  # https://www.superlogical.com/rex/docs/automate/cli#nix
+  den.aspects.terminal.darwin.environment.interactiveShellInit = ''
+    if [ -n "$REX_BIN_DIR" ]; then export PATH="$REX_BIN_DIR:$PATH"; fi
+  '';
+
   den.aspects.terminal.homeManager.imports = [
     (
       { pkgs, ... }:
