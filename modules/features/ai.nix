@@ -133,6 +133,20 @@ in
             settings = {
               editorMode = "vim";
               effortLevel = "medium";
+              # Rex agent hook, copied from `rex skill setup` (which can't write
+              # this read-only file). The skill stub itself lives unmanaged in
+              # ~/.claude/skills/rex. No-op outside Rex terminals.
+              hooks.SessionStart = [
+                {
+                  hooks = [
+                    {
+                      type = "command";
+                      command = "/bin/sh -c 'rex __internal session-start --agent claude 2>/dev/null || true'";
+                      timeout = 5;
+                    }
+                  ];
+                }
+              ];
               model = "claude-opus-5-5";
               outputStyle = "Concise";
               permissions = {
