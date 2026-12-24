@@ -5,6 +5,7 @@
     includes = [
       (den.batteries.unfree [
         "keymapp"
+        "obsidian"
         "raycast"
         "shortcat"
       ])
@@ -61,6 +62,18 @@
               dontFixup = true;
             }))
           ];
+
+        # Only the app, CLI, and vault list are managed here. Per-vault settings
+        # (theme, plugins, hotkeys) are left unset on purpose: the module would
+        # write read-only /nix/store symlinks into the iCloud vaults, which
+        # breaks sync to iOS and stops Obsidian saving settings. iCloud already
+        # carries .obsidian/ to every machine.
+        programs.obsidian = lib.mkIf pkgs.stdenv.isDarwin {
+          enable = true;
+          package = pkgs.unstable.obsidian;
+          cli.enable = true;
+          vaults.Personal.target = "Library/Mobile Documents/iCloud~md~obsidian/Documents/Personal";
+        };
 
         xdg.configFile."dinky/dinky.toml" = lib.mkIf pkgs.stdenv.isDarwin {
           source = ./dinky.toml;
