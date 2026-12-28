@@ -8,7 +8,6 @@ let
   userConfig = {
     name = "alecrobertson";
     fullName = "Alec Robertson";
-    email = "redacted@example.invalid";
   };
 
   overlays = config.flake.overlays;
@@ -25,6 +24,7 @@ in
       den.batteries.define-user
       den.aspects.shell
       den.aspects.nix-tools
+      den.aspects.secrets
       den.aspects.terminal
       den.aspects.git
       den.aspects.development

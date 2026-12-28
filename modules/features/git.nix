@@ -29,6 +29,12 @@
         programs.git = {
           enable = true;
 
+          includes = [
+            {
+              path = "~/.config/git/config.local";
+            }
+          ];
+
           lfs = {
             enable = true;
           };
@@ -40,7 +46,7 @@
             # The 1Password GUI signer only exists on macOS; Linux hosts
             # provide their own signer (see provides.hodor below).
             signer = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin "/Applications/1Password.app/Contents/MacOS/op-ssh-sign";
-            allowedSigners = "${userConfig.email} namespaces=\"git\" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIfvNCCpiGWrLTVyUAXulTNPIF7Rda3Y5iynk1dSxfBa";
+            allowedSigners = ''* namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIfvNCCpiGWrLTVyUAXulTNPIF7Rda3Y5iynk1dSxfBa'';
           };
 
           settings = {
@@ -100,8 +106,8 @@
               sort = "version:refname";
             };
             user = {
-              email = userConfig.email;
               name = userConfig.fullName;
+              useConfigOnly = true;
             };
           };
         };

@@ -18,6 +18,14 @@ let
 
   packageNames = map (p: p.pname or "");
 
+  allHomes = [
+    pequodHome
+    dragulaHome
+    hodorHm
+  ];
+
+  allHomesSatisfy = predicate: builtins.all (home: home != null && predicate home) allHomes;
+
   assertionsByName = {
     hodor-host-integrated-home = {
       assertion =
@@ -98,6 +106,35 @@ let
     hodor-unfree-allowlist = {
       assertion = builtins.elem "1password-cli" (hodorHm.unfree.packages or [ ]);
       message = "hodor's integrated home must inherit the host's unfree allowlist (the unfree battery only emits to the OS class in host-user contexts)";
+    };
+    secrets-opnix-enabled = {
+      assertion = allHomesSatisfy (
+        home: (home.programs ? onepassword-secrets) && (home.programs.onepassword-secrets.enable or false)
+      );
+      message = "every home must enable opnix for config secrets";
+    };
+    git-email-included-from-local-file = {
+      assertion = allHomesSatisfy (
+        home:
+        builtins.any (include: (include.path or "") == "~/.config/git/config.local") (
+          home.programs.git.includes or [ ]
+        )
+      );
+      message = "Git must include ~/.config/git/config.local so user.email is rendered outside the Nix store";
+    };
+    git-email-not-in-nix-config = {
+      assertion = allHomesSatisfy (
+        home:
+        !((home.programs.git.settings.user or { }) ? email)
+        && (home.programs.git.settings.user.useConfigOnly or false)
+      );
+      message = "Git user.email must not be set from Nix and user.useConfigOnly must guard a missing local config";
+    };
+    git-allowed-signers-wildcard = {
+      assertion = allHomesSatisfy (
+        home: lib.hasPrefix "* namespaces=\"git\"" (home.programs.git.signing.allowedSigners or "")
+      );
+      message = "Git allowed signers must use a wildcard principal so the email is not embedded in the Nix store";
     };
   };
 in
