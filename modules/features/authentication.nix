@@ -39,7 +39,14 @@
               # Client hosts; untracked, hand-managed. Ignored if missing.
               "~/.ssh/config.local"
             ];
-          settings."*".IdentityAgent = ''"~/.1password/agent.sock"'';
+          # Use 1Password's documented native agent socket per platform
+          # rather than a hand-created symlink. On macOS this is 1Password's
+          # fixed app-group container (2BUA8C4S2C is its Apple team ID).
+          settings."*".IdentityAgent =
+            if pkgs.stdenv.hostPlatform.isDarwin then
+              ''"~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"''
+            else
+              ''"~/.1password/agent.sock"'';
         };
 
         # Shell plugins drive the 1Password GUI/CLI app integration, which
