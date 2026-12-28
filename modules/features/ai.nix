@@ -122,7 +122,7 @@ in
           programs.claude-code = {
             enable = true;
 
-            package = pkgs.unstable.claude-code;
+            package = pkgs.claude-code;
 
             plugins = {
               ponytail = ponytailPlugin;
@@ -196,7 +196,7 @@ in
             };
           };
 
-          home.packages = [ pkgs.unstable.ccusage ];
+          home.packages = [ pkgs.ccusage ];
         };
     };
   };

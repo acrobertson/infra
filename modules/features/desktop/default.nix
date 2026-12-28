@@ -70,7 +70,7 @@
         # carries .obsidian/ to every machine.
         programs.obsidian = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
           enable = true;
-          package = pkgs.unstable.obsidian;
+          package = pkgs.obsidian;
           cli.enable = true;
           vaults.Personal.target = "Library/Mobile Documents/iCloud~md~obsidian/Documents/Personal";
         };

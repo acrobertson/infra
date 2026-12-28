@@ -9,7 +9,7 @@
       home.packages = lib.optionals pkgs.stdenv.hostPlatform.isDarwin (
         with pkgs;
         [
-          unstable.container
+          container
           docker
           docker-credential-helpers
         ]

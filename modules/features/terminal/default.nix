@@ -31,7 +31,7 @@
 
         programs.herdr = {
           enable = true;
-          package = pkgs.unstable.herdr;
+          package = pkgs.herdr;
           settings = {
             experimental = {
               kitty_graphics = true;
