@@ -1,9 +1,7 @@
 { den, ... }:
 
 {
-  den.hosts.aarch64-darwin.dragula = {
-    users.alecrobertson = { };
-  };
+  den.hosts.aarch64-darwin.dragula = { };
 
   den.aspects.dragula = {
     includes = [
@@ -11,6 +9,12 @@
       den.aspects.networking
       den.aspects.darwin-home
       den.aspects.darwin-homebrew
+      # Dual-purpose aspects: their darwin settings apply on this host, while
+      # the user aspect supplies the homeManager half.
+      den.aspects.shell
+      den.aspects.terminal
+      den.aspects.desktop
+      den.aspects.authentication
     ];
 
     darwin = {

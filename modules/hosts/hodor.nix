@@ -2,14 +2,17 @@
 
 {
   den.hosts.x86_64-linux.hodor = {
-    users.alecrobertson = { };
-
     # Den's wsl battery imports inputs.nixos-wsl.nixosModules.default.
     wsl.enable = true;
   };
 
   den.aspects.hodor = {
-    includes = [ den.aspects.platform-defaults ];
+    includes = [
+      den.aspects.platform-defaults
+      # Dual-purpose aspect: its nixos setting applies on this host, while
+      # the user aspect supplies the homeManager half.
+      den.aspects.shell
+    ];
 
     wsl = {
       defaultUser = "alecrobertson";

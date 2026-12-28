@@ -14,6 +14,12 @@ let
   overlays = config.flake.overlays;
 in
 {
+  den.users.alecrobertson.hosts = [
+    "dragula"
+    "pequod"
+    "hodor"
+  ];
+
   den.aspects.alecrobertson = {
     includes = [
       den.batteries.define-user

@@ -2,7 +2,7 @@
   description = "Configs for my machines";
 
   inputs = {
-    den.url = "github:denful/den/v0.18.0";
+    den.url = "github:denful/den/v0.21.0";
     flake-parts.url = "github:hercules-ci/flake-parts";
     import-tree.url = "github:denful/import-tree";
 
