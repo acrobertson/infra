@@ -40,10 +40,19 @@ in
               "x86_64-linux"
             ];
             package = pkgs.darwin.linux-builder-vz;
+            supportedFeatures = [
+              "kvm"
+              "benchmark"
+              "big-parallel"
+              "uid-range"
+              "devnet"
+            ];
           };
         };
       };
 
-    nixos.nix = nixSettings;
+    nixos.nix = nixSettings // {
+      buildLogRetention = "30d";
+    };
   };
 }

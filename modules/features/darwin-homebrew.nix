@@ -15,14 +15,16 @@
       }
     ];
 
-    homebrew = {
+    homebrew.enable = true;
+
+    programs.mas = {
       enable = true;
-      # Disabled due to a `mas` issue
-      # https://github.com/nix-darwin/nix-darwin/issues/1627
-      # masApps = {
-      #   "1Password for Safari" = 1569813296;
-      #   Xcode = 497799835;
-      # };
+      # Install missing apps only, matching the old homebrew.masApps behavior.
+      update = false;
+      packages = {
+        "1Password for Safari" = 1569813296;
+        Xcode = 497799835;
+      };
     };
   };
 }
