@@ -29,6 +29,7 @@ in
 
         programs.opencode = {
           enable = true;
+          mutableSettings = true;
           extraPackages = with pkgs; [
             nixd
             nixfmt
@@ -121,6 +122,7 @@ in
 
           programs.claude-code = {
             enable = true;
+            mutableSettings = true;
 
             package = pkgs.claude-code;
 
