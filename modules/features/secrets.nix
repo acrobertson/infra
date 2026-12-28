@@ -13,7 +13,11 @@
           enable = true;
           tokenFile = "${config.home.homeDirectory}/.config/opnix/token";
 
-          secrets.gitEmail.reference = "op://Infra/Git/email";
+          secrets.gitEmail = {
+            reference = "op://Infra/Git/email";
+            path = ".config/opnix/secrets/git-email";
+            mode = "0600";
+          };
 
           templates.gitConfigLocal = {
             path = ".config/git/config.local";

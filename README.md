@@ -43,9 +43,9 @@ Home Manager is imported directly into each system configuration, so both the sy
 
 ## Secrets
 
-Config secrets are stored in 1Password and rendered at Home Manager activation by [opnix](https://github.com/brizzbuzz/opnix). Only `op://` references live in Nix. The Git commit email lives at `op://Infra/Git/email` and is rendered to `~/.config/git/config.local` (mode `0600`), which Home Manager's Git config includes. `programs.git.settings.user.useConfigOnly = true` makes commits fail rather than guess an identity if that file is missing.
+Config secrets are stored in 1Password and rendered at Home Manager activation by [opnix](https://github.com/brizzbuzz/opnix). Secret values are referenced only by `op://` URLs; no secret values live in Nix.
 
-Each host has its own read-only service account scoped to the `Infra` vault (`opnix-pequod`, `opnix-dragula`, `opnix-hodor`). The accounts are non-expiring; rotate or revoke them manually when needed. The token is stored outside the Nix store at `~/.config/opnix/token` (mode `0600`; keep it on the Linux filesystem on WSL, not `/mnt/c`).
+Each host has its own read-only service account scoped to the `Infra` vault.
 
 ### First-time token provisioning
 

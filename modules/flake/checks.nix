@@ -132,9 +132,40 @@ let
     };
     git-allowed-signers-wildcard = {
       assertion = allHomesSatisfy (
-        home: lib.hasPrefix "* namespaces=\"git\"" (home.programs.git.signing.allowedSigners or "")
+        home:
+        let
+          allowedSigners = home.programs.git.signing.allowedSigners or "";
+        in
+        lib.hasPrefix "* " allowedSigners && !(lib.hasInfix "@" allowedSigners)
       );
       message = "Git allowed signers must use a wildcard principal so the email is not embedded in the Nix store";
+    };
+    git-rendered-config-has-no-email = {
+      assertion = allHomesSatisfy (
+        home:
+        !(lib.hasInfix "email = " (home.xdg.configFile."git/config".text or ""))
+        && !(lib.hasInfix "@" (home.xdg.configFile."git/allowed_signers".text or ""))
+      );
+      message = "rendered Git config and allowed_signers must not contain an email address";
+    };
+    secrets-git-email-config = {
+      assertion = allHomesSatisfy (
+        home:
+        let
+          secrets = home.programs.onepassword-secrets;
+          template = secrets.templates.gitConfigLocal;
+        in
+        toString secrets.tokenFile == "${home.home.homeDirectory}/.config/opnix/token"
+        && secrets.secrets.gitEmail.reference == "op://Infra/Git/email"
+        && secrets.secrets.gitEmail.path == ".config/opnix/secrets/git-email"
+        && secrets.secrets.gitEmail.mode == "0600"
+        && template.path == ".config/git/config.local"
+        && template.mode == "0600"
+        && lib.hasInfix "[user]" template.content
+        && lib.hasInfix secrets.placeholder.gitEmail template.content
+        && !(lib.hasInfix "@" template.content)
+      );
+      message = "opnix must render ~/.config/git/config.local from op://Infra/Git/email with mode 0600 and no literal email";
     };
   };
 in
