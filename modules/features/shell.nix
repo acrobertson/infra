@@ -88,7 +88,11 @@
           defaultOptions = [ "--color=16" ];
         };
 
-        programs.nushell.enable = true;
+        programs.nushell = {
+          enable = true;
+          # Keep pre-26.11 behaviour while home.stateVersion stays below 26.11.
+          loadSessionVariables = false;
+        };
 
         programs.starship = {
           enable = true;

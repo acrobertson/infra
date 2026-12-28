@@ -36,7 +36,7 @@
       in
       {
         home.packages =
-          lib.optionals pkgs.stdenv.isDarwin (
+          lib.optionals pkgs.stdenv.hostPlatform.isDarwin (
             with pkgs;
             [
               keymapp
@@ -68,18 +68,18 @@
         # write read-only /nix/store symlinks into the iCloud vaults, which
         # breaks sync to iOS and stops Obsidian saving settings. iCloud already
         # carries .obsidian/ to every machine.
-        programs.obsidian = lib.mkIf pkgs.stdenv.isDarwin {
+        programs.obsidian = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
           enable = true;
           package = pkgs.unstable.obsidian;
           cli.enable = true;
           vaults.Personal.target = "Library/Mobile Documents/iCloud~md~obsidian/Documents/Personal";
         };
 
-        xdg.configFile."dinky/dinky.toml" = lib.mkIf pkgs.stdenv.isDarwin {
+        xdg.configFile."dinky/dinky.toml" = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
           source = ./dinky.toml;
         };
 
-        xdg.configFile."karabiner.edn" = lib.mkIf pkgs.stdenv.isDarwin {
+        xdg.configFile."karabiner.edn" = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
           source = ./karabiner.edn;
           onChange = "${pkgs.goku}/bin/goku";
         };

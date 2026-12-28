@@ -30,7 +30,7 @@
 
         # hodor uses Windows' ssh.exe via WSL, so only darwin gets a managed config.
         programs.ssh = {
-          enable = pkgs.stdenv.isDarwin;
+          enable = pkgs.stdenv.hostPlatform.isDarwin;
           enableDefaultConfig = false;
           includes =
             lib.optional config.services.colima.enable "${config.home.homeDirectory}/${config.services.colima.colimaHomeDir}/ssh_config"
@@ -45,7 +45,7 @@
         # Shell plugins drive the 1Password GUI/CLI app integration, which
         # does not exist headless on Linux/WSL.
         programs._1password-shell-plugins = {
-          enable = pkgs.stdenv.isDarwin;
+          enable = pkgs.stdenv.hostPlatform.isDarwin;
           plugins = with pkgs; [ gh ];
         };
       };

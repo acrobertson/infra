@@ -39,7 +39,7 @@
             signByDefault = true;
             # The 1Password GUI signer only exists on macOS; Linux hosts
             # provide their own signer (see provides.hodor below).
-            signer = lib.mkIf pkgs.stdenv.isDarwin "/Applications/1Password.app/Contents/MacOS/op-ssh-sign";
+            signer = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin "/Applications/1Password.app/Contents/MacOS/op-ssh-sign";
           };
 
           settings = {

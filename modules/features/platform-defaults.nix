@@ -1,4 +1,4 @@
-{ config, ... }:
+{ ... }:
 
 let
   nixSettings = {
@@ -30,8 +30,8 @@ in
       { pkgs, ... }:
       {
         # Durable local builder for aarch64-linux and Rosetta-translated
-        # x86_64-linux builds. The VZ backend isn't on the 26.05
-        # release line yet, so take it from the pinned unstable input.
+        # x86_64-linux builds, running the guest on Apple's
+        # Virtualization.framework.
         nix = nixSettings // {
           linux-builder = {
             enable = true;
@@ -39,7 +39,7 @@ in
               "aarch64-linux"
               "x86_64-linux"
             ];
-            package = (pkgs.extend config.flake.overlays.unstable-pkgs).unstable.darwin.linux-builder-vz;
+            package = pkgs.darwin.linux-builder-vz;
           };
         };
       };

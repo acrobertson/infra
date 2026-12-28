@@ -124,11 +124,11 @@ in
 
             package = pkgs.unstable.claude-code;
 
-            plugins = [
-              ponytailPlugin
-              plannotatorClaudePlugin
-              inputs.basecamp-cli
-            ];
+            plugins = {
+              ponytail = ponytailPlugin;
+              plannotator = plannotatorClaudePlugin;
+              "basecamp-cli" = inputs.basecamp-cli;
+            };
 
             settings = {
               editorMode = "vim";

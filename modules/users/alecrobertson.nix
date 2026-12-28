@@ -43,7 +43,10 @@ in
         home = {
           username = userConfig.name;
           homeDirectory =
-            if pkgs.stdenv.isDarwin then "/Users/${userConfig.name}" else "/home/${userConfig.name}";
+            if pkgs.stdenv.hostPlatform.isDarwin then
+              "/Users/${userConfig.name}"
+            else
+              "/home/${userConfig.name}";
         };
       };
   };
