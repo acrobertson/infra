@@ -23,6 +23,16 @@
       ];
     };
 
+    darwin.programs.mas = {
+      enable = true;
+      # Install missing apps only, matching the old homebrew.masApps behavior.
+      update = false;
+      packages = {
+        "1Password for Safari" = 1569813296;
+        Xcode = 497799835;
+      };
+    };
+
     homeManager =
       {
         lib,
