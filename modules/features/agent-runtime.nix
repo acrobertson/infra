@@ -16,7 +16,7 @@ let
       system = pkgs.stdenv.hostPlatform.system;
       inherit (inputs.agent-sandbox.lib.${system}) commonTools mkSandbox;
 
-      piPackage = inputs.pi.packages.${system}.default;
+      piPackage = pkgs.pi-coding-agent;
 
       opBin = "${pkgs._1password-cli}/bin/op";
       providerKeyRef = "op://Agents/opencode-go-api-key/token";
@@ -230,8 +230,12 @@ let
     {
       imports = [ inputs.rex.homeManagerModules.default ];
 
+      programs.pi-coding-agent = {
+        enable = true;
+        package = piPackage;
+      };
+
       home.packages = [
-        piPackage
         pkgs._1password-cli
         lockedWrapper
         researchWrapper

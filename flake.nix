@@ -58,8 +58,6 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
-    pi.url = "github:earendil-works/pi/stable";
-
     rex.url = "https://pkgs.superlogical.com/rex/nix/stable.tar.gz";
   };
 
