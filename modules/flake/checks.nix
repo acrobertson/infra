@@ -16,7 +16,7 @@ let
   dragulaHost = config.flake.darwinConfigurations.dragula.config;
   dragulaHome = dragulaHost.home-manager.users.alecrobertson;
 
-  packageNames = map (p: p.pname or "");
+  packageNames = map (p: p.pname or p.name or "");
 
   allHomes = [
     pequodHome
@@ -93,6 +93,29 @@ let
         && !(hodorHm.programs.claude-code.enable or false)
         && !builtins.elem "ccusage" (packageNames (hodorHm.home.packages or [ ]));
       message = "claude-code and ccusage must be enabled and installed on pequod only";
+    };
+    pi-runtime-scoped-to-hodor-and-dragula = {
+      assertion =
+        builtins.elem "pi-sandboxed" (packageNames (dragulaHome.home.packages or [ ]))
+        && builtins.elem "pi-sandboxed-research" (packageNames (dragulaHome.home.packages or [ ]))
+        && builtins.elem "pi-sandboxed" (packageNames (hodorHm.home.packages or [ ]))
+        && builtins.elem "pi-sandboxed-research" (packageNames (hodorHm.home.packages or [ ]))
+        && !(builtins.elem "pi-sandboxed" (packageNames (pequodHome.home.packages or [ ])));
+      message = "pi-sandboxed and pi-sandboxed-research must be installed on hodor and dragula only";
+    };
+    rex-server-tailscale-on-hodor = {
+      assertion =
+        (hodorHm.services.rex.enable or false)
+        && (hodorHm.services.rex.tailscale.enable or false)
+        && (hodorHm.services.rex.tailscale.hostname or "") == "rex-hodor"
+        && !(dragulaHome.services.rex.enable or false);
+      message = "Rex personal server with built-in Tailscale must be enabled on hodor only";
+    };
+    hodor-linger-marker = {
+      assertion = builtins.elem "f /var/lib/systemd/linger/alecrobertson 0644 root root -" (
+        hodor.systemd.tmpfiles.rules or [ ]
+      );
+      message = "hodor must render the systemd linger marker for alecrobertson so Rex survives logout";
     };
     hodor-wsl-tarball-output = {
       assertion =

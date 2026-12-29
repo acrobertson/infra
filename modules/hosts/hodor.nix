@@ -36,6 +36,13 @@
           };
       };
 
+      # Keep the user systemd manager (and the Rex server) running while no
+      # WSL session is logged in. loginctl enable-linger is normally a manual
+      # command; the linger marker file is trivial to render declaratively.
+      systemd.tmpfiles.rules = [
+        "f /var/lib/systemd/linger/alecrobertson 0644 root root -"
+      ];
+
       # https://nixos.wiki/wiki/FAQ/When_do_I_update_stateVersion
       system.stateVersion = "25.05";
     };

@@ -29,6 +29,7 @@ in
       den.aspects.git
       den.aspects.development
       den.aspects.ai
+      den.aspects.agent-runtime
       den.aspects.containers
       den.aspects.desktop
       den.aspects.authentication
