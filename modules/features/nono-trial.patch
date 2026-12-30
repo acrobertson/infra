@@ -1,0 +1,174 @@
+--- a/crates/nono/src/sandbox/linux.rs
++++ b/crates/nono/src/sandbox/linux.rs
+@@ -2810,6 +2810,63 @@
+     Ok(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0)
+ }
+ 
++/// Cached runtime probe for seccomp user-notification support.
++///
++/// WSL2 kernels have historically returned EBUSY when installing a notify
++/// listener, but newer kernels support it (for example 6.18 in NAT mode).
++/// Detect the actual kernel capability instead of statically assuming all
++/// WSL2 installations are unsupported.
++static SECCOMP_NOTIFY_SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++
++/// Probe whether a seccomp user-notification listener can be installed.
++pub fn probe_seccomp_notify_support() -> Result<bool> {
++    if let Some(supported) = SECCOMP_NOTIFY_SUPPORTED.get() {
++        return Ok(*supported);
++    }
++
++    // Prepare the filter before fork: the child must only invoke raw syscalls
++    // and must not allocate or acquire locks in a multithreaded process.
++    let filter = prepare_seccomp_openat_filter();
++    // SAFETY: `fork()` is used only to isolate the irreversible seccomp probe.
++    // The child immediately attempts filter installation and exits.
++    let pid = unsafe { libc::fork() };
++    if pid < 0 {
++        return Err(NonoError::SandboxInit(format!(
++            "fork() failed during seccomp notify probe: {}",
++            std::io::Error::last_os_error()
++        )));
++    }
++
++    if pid == 0 {
++        let exit_code = match filter.install_raw() {
++            Ok(fd) => {
++                // SAFETY: close the probe listener descriptor in the child.
++                unsafe { libc::close(fd) };
++                0
++            }
++            Err(_) => 1,
++        };
++        // SAFETY: `_exit()` terminates the probe child without running parent
++        // process destructors after fork.
++        unsafe { libc::_exit(exit_code) };
++    }
++
++    let mut status = 0;
++    // SAFETY: `waitpid()` is called for the child PID returned by `fork()`
++    // above, and `status` points to valid writable memory.
++    let waited = unsafe { libc::waitpid(pid, &mut status, 0) };
++    if waited < 0 {
++        return Err(NonoError::SandboxInit(format!(
++            "waitpid() failed during seccomp notify probe: {}",
++            std::io::Error::last_os_error()
++        )));
++    }
++
++    let supported = libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0;
++    let _ = SECCOMP_NOTIFY_SUPPORTED.set(supported);
++    Ok(supported)
++}
++
+ /// Receive the next seccomp notification (blocking).
+ ///
+ /// Blocks until a notification is available on the notify fd.
+--- a/crates/nono/src/sandbox/mod.rs
++++ b/crates/nono/src/sandbox/mod.rs
+@@ -61,7 +61,8 @@
+     install_seccomp_proxy_filter, notif_id_valid, prepare_landlock_with_abi,
+     prepare_landlock_with_abi_in_root, prepare_seccomp_af_unix_filter,
+     prepare_seccomp_openat_filter, prepare_seccomp_proxy_filter, prepare_seccomp_with_abi,
+-    prepare_seccomp_with_abi_in_root, probe_seccomp_block_network_support, read_mmsghdr_dests,
++    prepare_seccomp_with_abi_in_root, probe_seccomp_block_network_support,
++    probe_seccomp_notify_support, read_mmsghdr_dests,
+     read_msghdr_dest, read_notif_path, read_notif_sockaddr, read_open_how, recv_notif,
+     resolve_notif_path, respond_notif_errno, validate_openat2_size,
+ };
+--- a/crates/nono-cli/src/execution_runtime.rs
++++ b/crates/nono-cli/src/execution_runtime.rs
+@@ -711,16 +711,14 @@
+         if no_seccomp_fallback {
+             false
+         } else if needs_proxy && nono::is_wsl2() {
+-            let needs_seccomp_fallback = !Sandbox::detect_abi()
+-                .ok()
+-                .is_some_and(|abi| abi.has_network());
+-            if needs_seccomp_fallback {
++            let seccomp_notify_available =
++                nono::sandbox::probe_seccomp_notify_support().unwrap_or(false);
++            if !seccomp_notify_available {
+                 match flags.wsl2_proxy_policy {
+                     crate::profile::Wsl2ProxyPolicy::Error => {
+                         return Err(NonoError::SandboxInit(
+                             "WSL2: proxy-only network mode cannot be kernel-enforced. \
+-                             seccomp user notification returns EBUSY on WSL2 and Landlock V4 \
+-                             (per-port TCP filtering) is not available on this kernel.\n\n\
++                             seccomp user notification is not available on this kernel.\n\n\
+                              The sandboxed process would be able to bypass the credential proxy \
+                              and open arbitrary outbound connections.\n\n\
+                              To allow degraded execution (credential proxy without network lockdown), \
+@@ -737,8 +735,10 @@
+                         );
+                     }
+                 }
+-            }
+-            false
++                false
++            } else {
++                true
++            }
+         } else if needs_proxy {
+             // Landlock's AccessNet filters by port only, never by destination
+             // address, on any ABI version — so this must always run, not just
+--- a/crates/nono-cli/src/exec_strategy/clone_files.rs
++++ b/crates/nono-cli/src/exec_strategy/clone_files.rs
+@@ -299,7 +299,10 @@
+     abi: DetectedAbi,
+ ) -> Result<Bootstrap> {
+     let network = notify_filter(config, caps);
+-    if network.is_some() && sandbox::is_wsl2() {
++    if network.is_some()
++        && sandbox::is_wsl2()
++        && !nono::sandbox::probe_seccomp_notify_support().unwrap_or(false)
++    {
+         return Err(failure("required notification filters unavailable on WSL2"));
+     }
+     let namespaces = config.namespaces;
+--- a/crates/nono-cli/src/launch_runtime.rs
++++ b/crates/nono-cli/src/launch_runtime.rs
+@@ -436,10 +436,13 @@
+         prepared.capability_elevation = true;
+     }
+ 
+-    // On WSL2, seccomp user notification returns EBUSY (microsoft/WSL#9548).
+-    // Disable features that depend on it and warn the user.
++    // On WSL2, disable seccomp-notify-dependent features only when the
++    // runtime probe fails (older kernels / mirrored networking).
+     #[cfg(target_os = "linux")]
+-    if nono::is_wsl2() && prepared.capability_elevation {
++    if nono::is_wsl2()
++        && prepared.capability_elevation
++        && !nono::sandbox::probe_seccomp_notify_support().unwrap_or(false)
++    {
+         let banner_showed_wsl2_link = nono::Sandbox::detect_abi()
+             .ok()
+             .is_some_and(|abi| !abi.has_network() || !abi.has_ioctl_dev() || !abi.has_scoping());
+--- a/crates/nono-cli/src/exec_strategy.rs
++++ b/crates/nono-cli/src/exec_strategy.rs
+@@ -1268,7 +1268,10 @@
+             // have disabled these flags, but we check again as defense in depth.
+             #[cfg(target_os = "linux")]
+             {
+-                if config.seccomp_policy.needs_openat_notify() && nono::sandbox::is_wsl2() {
++                if config.seccomp_policy.needs_openat_notify()
++                    && nono::sandbox::is_wsl2()
++                    && !nono::sandbox::probe_seccomp_notify_support().unwrap_or(false)
++                {
+                     let msg = b"nono: WSL2 detected, seccomp-notify required but unavailable\n";
+                     unsafe {
+                         libc::write(
+--- a/crates/nono-proxy/src/reverse.rs
++++ b/crates/nono-proxy/src/reverse.rs
+@@ -1979,6 +1979,10 @@
+             let token_value = if value_lower.starts_with("bearer ") {
+                 // "bearer ".len() == 7
+                 value[7..].trim()
++            } else if value_lower.starts_with("token ") {
++                // GitHub CLI sends "Authorization: token <token>".
++                // "token ".len() == 6
++                value[6..].trim()
+             } else {
+                 value
+             };

@@ -18,6 +18,38 @@ let
 
   packageNames = map (p: p.pname or p.name or "");
 
+  nonoProfileFor =
+    home:
+    if home == null then
+      null
+    else
+      let
+        text = lib.attrByPath [ "xdg" "configFile" "nono/profiles/pi.jsonc" "text" ] null home;
+      in
+      if text == null then null else builtins.fromJSON (builtins.unsafeDiscardStringContext text);
+
+  dragulaNonoProfile = nonoProfileFor dragulaHome;
+  hodorNonoProfile = nonoProfileFor hodorHm;
+
+  packageVersion =
+    home: name:
+    let
+      matches = builtins.filter (p: (p.pname or p.name or "") == name) (home.home.packages or [ ]);
+    in
+    if matches == [ ] then "" else (builtins.head matches).version or "";
+
+  profileHasGroup =
+    profile: name:
+    builtins.any (g: (if builtins.isAttrs g then g.name or "" else g) == name) (
+      profile.groups.include or [ ]
+    );
+
+  profileHasFullDomain =
+    profile: domain:
+    builtins.any (entry: builtins.isAttrs entry && (entry.domain or "") == domain) (
+      profile.network.allow_domain or [ ]
+    );
+
   allHomes = [
     pequodHome
     dragulaHome
@@ -102,6 +134,112 @@ let
         && builtins.elem "pi-sandboxed-research" (packageNames (hodorHm.home.packages or [ ]))
         && !(builtins.elem "pi-sandboxed" (packageNames (pequodHome.home.packages or [ ])));
       message = "pi-sandboxed and pi-sandboxed-research must be installed on hodor and dragula only";
+    };
+    nono-runtime-installed-on-agent-hosts = {
+      assertion =
+        packageVersion dragulaHome "nono" == "0.84.0"
+        && packageVersion hodorHm "nono" == "0.84.0"
+        && packageVersion pequodHome "nono" == ""
+        && (dragulaHome.programs.fish.functions ? nono)
+        && (hodorHm.programs.fish.functions ? nono)
+        && !(pequodHome.programs.fish.functions ? nono)
+        && (dragulaHome.programs.pi-coding-agent.package.version or "0") == "1.11.0"
+        && (hodorHm.programs.pi-coding-agent.package.version or "0") == "1.11.0";
+      message = "pinned nono 0.84.0, pi 1.11.0, and the fish bootstrap function must be installed on hodor and dragula only";
+    };
+    nono-agent-token-rendered-by-opnix = {
+      assertion =
+        let
+          dragulaSecrets = dragulaHome.programs.onepassword-secrets.secrets;
+          hodorSecrets = hodorHm.programs.onepassword-secrets.secrets;
+        in
+        (dragulaSecrets ? agentOpToken)
+        && dragulaSecrets.agentOpToken.reference == "op://Infra/agent-dragula-token/token"
+        && dragulaSecrets.agentOpToken.path == ".config/pi-agent/op-token"
+        && dragulaSecrets.agentOpToken.mode == "0600"
+        && (hodorSecrets ? agentOpToken)
+        && hodorSecrets.agentOpToken.reference == "op://Infra/agent-hodor-token/token"
+        && hodorSecrets.agentOpToken.path == ".config/pi-agent/op-token"
+        && hodorSecrets.agentOpToken.mode == "0600"
+        && !(pequodHome.programs.onepassword-secrets.secrets ? agentOpToken);
+      message = "opnix must render each agent host's 1Password service-account token to ~/.config/pi-agent/op-token (0600) on hodor and dragula only";
+    };
+    nono-pi-profile-installed-on-agent-hosts = {
+      assertion =
+        dragulaNonoProfile != null
+        && hodorNonoProfile != null
+        && !((pequodHome.xdg.configFile or { }) ? "nono/profiles/pi.jsonc")
+        &&
+          builtins.all
+            (
+              profile:
+              profile.extends == "default"
+              && profile.meta.name == "pi"
+              && builtins.elem "$HOME/.pi" profile.filesystem.allow
+              && builtins.elem "$HOME/.config/git/config.local" profile.filesystem.read_file
+              && builtins.all (path: builtins.elem path profile.filesystem.deny) [
+                "$HOME/.config/pi-agent"
+                "$WORKDIR/.env"
+                "$WORKDIR/.env.*"
+                "$WORKDIR/**/.env"
+                "$WORKDIR/**/.env.*"
+                "$WORKDIR/secrets"
+              ]
+              && profileHasGroup profile "unlink_protection"
+              && builtins.any (
+                entry:
+                builtins.isAttrs entry
+                && (entry.domain or "") == "*"
+                && builtins.any (rule: (rule.method or "") == "GET" && (rule.path or "") == "/**") (
+                  entry.endpoints or [ ]
+                )
+              ) profile.network.allow_domain
+              && builtins.all (profileHasFullDomain profile) [
+                "opencode.ai"
+                "auth.openai.com"
+                "api.openai.com"
+                "github.com"
+                "api.github.com"
+                "raw.githubusercontent.com"
+                "codeload.github.com"
+                "registry.npmjs.org"
+              ]
+              && builtins.all (name: builtins.elem name profile.network.credentials) [
+                "opencode_anthropic"
+                "opencode_google"
+                "opencode_openai"
+                "github_api"
+                "github_git"
+              ]
+              && profile.network.custom_credentials.github_api.phantom_format == "ghp_{}"
+              && profile.network.custom_credentials.github_git.phantom_format == "ghp_{}"
+              && (profile.credential_capture ? github_git)
+              && (profile.credential_providers ? openai_chatgpt)
+              && profile.credential_providers.openai_chatgpt.type == "oauth_capture"
+              && profile.credential_providers.openai_chatgpt.credential_store.path == "$HOME/.pi/agent/auth.json"
+              && (builtins.elem 1455 profile.network.open_port)
+            )
+            [
+              dragulaNonoProfile
+              hodorNonoProfile
+            ]
+        && dragulaNonoProfile.security.capability_elevation == false
+        && hodorNonoProfile.security.capability_elevation == true;
+      message = "the consolidated nono pi profile must be installed on hodor and dragula with the agreed network/credential policy and WSL capability elevation";
+    };
+    nono-trial-patch-applied-on-agent-hosts = {
+      assertion =
+        let
+          patched =
+            home:
+            builtins.any (
+              p:
+              (p.pname or p.name or "") == "nono"
+              && builtins.any (patch: lib.hasSuffix "nono-trial.patch" (toString patch)) (p.patches or [ ])
+            ) (home.home.packages or [ ]);
+        in
+        patched dragulaHome && patched hodorHm;
+      message = "nono on dragula and hodor must carry modules/features/nono-trial.patch";
     };
     rex-server-tailscale-on-hodor = {
       assertion =

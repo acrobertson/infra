@@ -16,11 +16,21 @@ let
       system = pkgs.stdenv.hostPlatform.system;
       inherit (inputs.agent-sandbox.lib.${system}) commonTools mkSandbox;
 
-      piPackage = pkgs.pi-coding-agent;
+      piPackage = pkgs.unstable.pi-coding-agent;
+
+      # Carry small local patches for nono 0.84.0: a runtime probe for WSL2
+      # seccomp-notify (6.18 NAT supports it; nono statically gates WSL2) and
+      # recognizing GitHub CLI's "Authorization: token <phantom>" scheme
+      # (needed on both hosts). See docs/plans/nono-pi-runtime-trial.md.
+      nonoPackage = pkgs.unstable.nono.overrideAttrs (old: {
+        patches = (old.patches or [ ]) ++ [ ./nono-trial.patch ];
+      });
 
       opBin = "${pkgs._1password-cli}/bin/op";
       providerKeyRef = "op://Agents/opencode-go-api-key/token";
       ghTokenRef = "op://Agents/${hostName}-agent-gh/token";
+      agentTokenRef = "op://Infra/agent-${hostName}-token/token";
+      agentTokenFile = ".config/pi-agent/op-token";
 
       gitconfig = pkgs.writeTextFile {
         name = "pi-agent-gitconfig";
@@ -42,8 +52,256 @@ let
         '';
       };
 
-      # Keep common env/workspace files out of the agent's reach. Examples stay
-      # readable; nested .env files are covered by the ** rules.
+      # GitHub HTTPS uses Basic auth with username x-access-token; nono's
+      # basic_auth mode base64-encodes the whole secret, so capture the
+      # prefixed credential host-side.
+      githubGitCredential = pkgs.writeShellScript "pi-agent-github-git-credential" ''
+        set -eu
+        token="$(${opBin} read '${ghTokenRef}')"
+        printf 'x-access-token:%s' "$token"
+      '';
+
+      # Consolidated trial profile. Arbitrary public web GET/HEAD is allowed
+      # by default; write methods and credentials are scoped to providers,
+      # GitHub, and npm. See docs/plans/nono-pi-runtime-trial.md.
+      opencodeRoute =
+        {
+          header,
+          format,
+          path,
+        }:
+        {
+          upstream = "https://opencode.ai";
+          credential_key = providerKeyRef;
+          env_var = "OPENCODE_API_KEY";
+          inject_header = header;
+          credential_format = format;
+          endpoint_rules = [
+            {
+              method = "*";
+              path = path;
+            }
+          ];
+        };
+
+      openaiTokenFields = [
+        {
+          path = "access_token";
+          kind = "opaque";
+        }
+        {
+          path = "refresh_token";
+          kind = "opaque";
+        }
+        {
+          path = "id_token";
+          kind = "jwt";
+        }
+      ];
+
+      openaiTokenEndpoint = path: {
+        host = "https://auth.openai.com";
+        inherit path;
+        response_fields = openaiTokenFields;
+        request_body = "auto";
+        request_nonce_fields = [ "refresh_token" ];
+      };
+
+      fullMethodDomain = domain: {
+        inherit domain;
+        endpoints = [
+          {
+            method = "*";
+            path = "/**";
+          }
+        ];
+      };
+
+      piProfile = {
+        extends = "default";
+        meta = {
+          name = "pi";
+          version = "1.0.0";
+          description = "pi coding agent trial profile (nono)";
+        };
+        groups.include = [
+          "node_runtime"
+          "rust_runtime"
+          "python_runtime"
+          "nix_runtime"
+          "git_config"
+          "unlink_protection"
+          {
+            name = "user_caches_macos";
+            when = "macos";
+          }
+          {
+            name = "user_caches_linux";
+            when = "linux";
+          }
+          {
+            name = "linux_sysfs_read";
+            when = "linux";
+          }
+        ];
+        security = {
+          signal_mode = "isolated";
+          # Linux needs supervised file-open checks to enforce filesystem.deny
+          # inside the writable workdir (Landlock cannot carve out deny paths).
+          capability_elevation = pkgs.stdenv.hostPlatform.isLinux;
+        };
+        filesystem = {
+          allow = [ "$HOME/.pi" ];
+          read_file = [ "$HOME/.config/git/config.local" ];
+          deny = [
+            "$HOME/.config/pi-agent"
+            "$WORKDIR/.env"
+            "$WORKDIR/.env.*"
+            "$WORKDIR/**/.env"
+            "$WORKDIR/**/.env.*"
+            "$WORKDIR/secrets"
+          ];
+        };
+        workdir.access = "readwrite";
+        environment = {
+          deny_vars = [
+            "OP_*"
+            "OPENAI_*"
+            "ANTHROPIC_*"
+            "GEMINI_*"
+            "GOOGLE_*"
+            "AWS_*"
+            "CODEX_*"
+            "CLAUDE_*"
+            "GH_TOKEN"
+            "GITHUB_TOKEN"
+            "OPENCODE_API_KEY"
+            "NPM_TOKEN"
+            "GITLAB_TOKEN"
+            "PI_AGENT_OP_TOKEN_FILE"
+            "SSH_AUTH_SOCK"
+            "SSH_AGENT_PID"
+          ];
+          case_insensitive_vars = true;
+          set_vars = {
+            GIT_CONFIG_GLOBAL = "${gitconfig}";
+          };
+        };
+        network = {
+          block = false;
+          allow_domain = [
+            {
+              domain = "*";
+              endpoints = [
+                {
+                  method = "GET";
+                  path = "/**";
+                }
+                {
+                  method = "HEAD";
+                  path = "/**";
+                }
+              ];
+            }
+            (fullMethodDomain "opencode.ai")
+            (fullMethodDomain "auth.openai.com")
+            (fullMethodDomain "api.openai.com")
+            (fullMethodDomain "github.com")
+            (fullMethodDomain "api.github.com")
+            (fullMethodDomain "raw.githubusercontent.com")
+            (fullMethodDomain "codeload.github.com")
+            (fullMethodDomain "registry.npmjs.org")
+          ];
+          # pi's ChatGPT OAuth login binds its local callback on 127.0.0.1:1455.
+          open_port = [ 1455 ];
+          credentials = [
+            "opencode_anthropic"
+            "opencode_google"
+            "opencode_openai"
+            "github_api"
+            "github_git"
+          ];
+          custom_credentials = {
+            opencode_anthropic = opencodeRoute {
+              header = "x-api-key";
+              format = "{}";
+              path = "/inference/go/anthropic/**";
+            };
+            opencode_google = opencodeRoute {
+              header = "x-goog-api-key";
+              format = "{}";
+              path = "/inference/go/google/v1beta/**";
+            };
+            opencode_openai = opencodeRoute {
+              header = "Authorization";
+              format = "Bearer {}";
+              path = "/inference/go/openai/v1/**";
+            };
+            github_api = {
+              upstream = "https://api.github.com";
+              credential_key = ghTokenRef;
+              env_var = "GH_TOKEN";
+              phantom_format = "ghp_{}";
+              inject_header = "Authorization";
+              credential_format = "token {}";
+            };
+            github_git = {
+              upstream = "https://github.com";
+              credential_key = "cmd://github_git";
+              env_var = "GH_TOKEN";
+              phantom_format = "ghp_{}";
+              inject_mode = "basic_auth";
+            };
+          };
+        };
+        credential_capture.github_git = {
+          command = [ "${githubGitCredential}" ];
+          timeout_secs = 10;
+          cache_ttl_secs = 300;
+        };
+        credential_providers.openai_chatgpt = {
+          type = "oauth_capture";
+          token_endpoints = [
+            (openaiTokenEndpoint "/api/accounts/oauth/token")
+          ];
+          api_hosts = [ "https://api.openai.com" ];
+          credential_store = {
+            type = "file_json";
+            path = "$HOME/.pi/agent/auth.json";
+            phantom_fields = [
+              "openai.access"
+              "openai.refresh"
+            ];
+          };
+        };
+        credential_routes = [
+          {
+            name = "openai_chatgpt";
+            provider = "openai_chatgpt";
+          }
+        ];
+        open_urls = {
+          allow_origins = [
+            "https://auth.openai.com"
+            "https://github.com"
+          ];
+          allow_localhost = true;
+        };
+        allow_launch_services = true;
+        rollback = {
+          exclude_patterns = [
+            "node_modules"
+            ".next"
+            "__pycache__"
+            "target"
+            ".pi"
+          ];
+          exclude_globs = [ "*.tmp.[0-9]*.[0-9]*" ];
+        };
+      };
+
+      # Legacy agent-sandbox wrappers stay available until the nono trial is
+      # validated on both hosts; the old workflow is then removed.
       commonMaskedFiles = [
         "$PWD/.env"
         "$PWD/.env.*"
@@ -59,9 +317,6 @@ let
 
       commonMaskedDirs = [ "$PWD/secrets" ];
 
-      # Models and GitHub are allowed in the default (locked) profile. The
-      # placeholder env vars are replaced by the proxy; real tokens never enter
-      # the sandbox.
       lockedDomains = {
         "opencode.ai" = "*";
         "chatgpt.com" = "*";
@@ -90,10 +345,6 @@ let
         ];
       };
 
-      # Research profile: arbitrary public web reads (GET/HEAD) plus the
-      # model provider, with no GitHub credential and pi's OAuth auth file
-      # masked. Upstream agent-sandbox blocks loopback/link-local destinations
-      # but not RFC1918/CGNAT; see the runbook's known gaps.
       researchDomains = {
         "*" = [
           "GET"
@@ -235,11 +486,48 @@ let
         package = piPackage;
       };
 
+      # The nono trial uses plain `nono run --profile pi -- pi`; the fish
+      # function only supplies the 1Password service-account token to nono's
+      # own process (nono strips it from the sandbox).
+      programs.fish.functions.nono = {
+        description = "Run nono with the agent 1Password service-account token";
+        body = ''
+          if test "$argv[1]" = "run"
+              set -l real_pwd (pwd -P)
+              set -l real_home (string replace -r '/$' "" "$HOME")
+              if test "$real_pwd" = "$real_home" -o "$real_pwd" = "/"
+                  echo "nono: refusing to run from HOME or /; cd into a project directory first" >&2
+                  return 1
+              end
+              set -l token_file "$HOME/${agentTokenFile}"
+              if not test -r "$token_file"
+                  echo "nono: missing 1Password agent service-account token at $token_file" >&2
+                  return 1
+              end
+              set -lx OP_SERVICE_ACCOUNT_TOKEN (string trim < "$token_file")
+              if test -z "$OP_SERVICE_ACCOUNT_TOKEN"
+                  echo "nono: agent 1Password token file is empty: $token_file" >&2
+                  return 1
+              end
+          end
+          command nono $argv
+        '';
+      };
+
+      xdg.configFile."nono/profiles/pi.jsonc".text = builtins.toJSON piProfile;
+
       home.packages = [
         pkgs._1password-cli
+        nonoPackage
         lockedWrapper
         researchWrapper
       ];
+
+      programs.onepassword-secrets.secrets.agentOpToken = {
+        reference = agentTokenRef;
+        path = agentTokenFile;
+        mode = "0600";
+      };
 
       # Rex server only runs in WSL/Linux. The Mac uses the Rex app; its CLI is
       # already provided by the app via terminal/default.nix.
