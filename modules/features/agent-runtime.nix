@@ -248,11 +248,20 @@ let
         sshGuard = false;
       };
 
+      programs.onepassword-secrets.secrets.rexTailscaleAuthKey =
+        lib.mkIf pkgs.stdenv.hostPlatform.isLinux
+          {
+            reference = "op://Infra/tailscale-rex-key/credential";
+            path = ".config/opnix/secrets/rex-tailscale-auth-key";
+            mode = "0600";
+          };
+
       services.rex = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
         enable = true;
         tailscale = {
           enable = true;
           hostname = "rex-${hostName}";
+          authKeyFile = config.programs.onepassword-secrets.secretPaths.rexTailscaleAuthKey;
         };
       };
     };

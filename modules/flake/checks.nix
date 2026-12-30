@@ -111,6 +111,31 @@ let
         && !(dragulaHome.services.rex.enable or false);
       message = "Rex personal server with built-in Tailscale must be enabled on hodor only";
     };
+    rex-tailscale-auth-key-from-opnix = {
+      assertion =
+        let
+          secrets = hodorHm.programs.onepassword-secrets;
+          rex = hodorHm.services.rex.tailscale;
+        in
+        (secrets.secrets ? rexTailscaleAuthKey)
+        && secrets.secrets.rexTailscaleAuthKey.reference == "op://Infra/tailscale-rex-key/credential"
+        && secrets.secrets.rexTailscaleAuthKey.path == ".config/opnix/secrets/rex-tailscale-auth-key"
+        && secrets.secrets.rexTailscaleAuthKey.mode == "0600"
+        && rex.authKeyFile == secrets.secretPaths.rexTailscaleAuthKey
+        && !(dragulaHome.programs.onepassword-secrets.secrets ? rexTailscaleAuthKey)
+        && !(pequodHome.programs.onepassword-secrets.secrets ? rexTailscaleAuthKey);
+      message = "hodor's Rex Tailscale auth key must be rendered by opnix from op://Infra/tailscale-rex-key/credential with mode 0600";
+    };
+    opnix-secrets-before-systemd-reload = {
+      assertion = allHomesSatisfy (
+        home:
+        let
+          bridge = home.home.activation.opnixSecretsBeforeReloadSystemd;
+        in
+        builtins.elem "retrieveOpnixSecrets" bridge.after && builtins.elem "reloadSystemd" bridge.before
+      );
+      message = "opnix secrets must be retrieved before reloadSystemd starts new user units";
+    };
     hodor-linger-marker = {
       assertion = builtins.elem "f /var/lib/systemd/linger/alecrobertson 0644 root root -" (
         hodor.systemd.tmpfiles.rules or [ ]
