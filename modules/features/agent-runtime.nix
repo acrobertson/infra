@@ -29,8 +29,11 @@ let
       opBin = "${pkgs._1password-cli}/bin/op";
       providerKeyRef = "op://Agents/opencode-go-api-key/token";
       ghTokenRef = "op://Agents/${hostName}-agent-gh/token";
-      agentTokenRef = "op://Infra/agent-${hostName}-token/token";
-      agentTokenFile = ".config/pi-agent/op-token";
+      # Dedicated per-host 1Password service-account token for the nono
+      # runtime itself (host-side op:// resolution). It is provisioned
+      # out-of-band at 0600 and never exposed to the sandbox or rendered by
+      # opnix; see docs/plans/nono-pi-runtime-trial.md.
+      nonoTokenFile = ".config/nono/op-token";
 
       gitconfig = pkgs.writeTextFile {
         name = "pi-agent-gitconfig";
@@ -154,6 +157,7 @@ let
           allow = [ "$HOME/.pi" ];
           read_file = [ "$HOME/.config/git/config.local" ];
           deny = [
+            "$HOME/.config/nono"
             "$HOME/.config/pi-agent"
             "$WORKDIR/.env"
             "$WORKDIR/.env.*"
@@ -178,6 +182,7 @@ let
             "OPENCODE_API_KEY"
             "NPM_TOKEN"
             "GITLAB_TOKEN"
+            "NONO_OP_TOKEN_FILE"
             "PI_AGENT_OP_TOKEN_FILE"
             "SSH_AUTH_SOCK"
             "SSH_AGENT_PID"
@@ -435,9 +440,9 @@ let
             exit 1
           fi
 
-          op_token_file="''${PI_AGENT_OP_TOKEN_FILE:-$HOME/.config/pi-agent/op-token}"
+          op_token_file="''${NONO_OP_TOKEN_FILE:-$HOME/${nonoTokenFile}}"
           if [ ! -r "$op_token_file" ]; then
-            echo "${name}: missing 1Password agent service-account token at $op_token_file" >&2
+            echo "${name}: missing 1Password nono service-account token at $op_token_file" >&2
             exit 1
           fi
 
@@ -487,10 +492,10 @@ let
       };
 
       # The nono trial uses plain `nono run --profile pi -- pi`; the fish
-      # function only supplies the 1Password service-account token to nono's
-      # own process (nono strips it from the sandbox).
+      # function only supplies the dedicated nono 1Password service-account
+      # token to nono's own process (nono strips it from the sandbox).
       programs.fish.functions.nono = {
-        description = "Run nono with the agent 1Password service-account token";
+        description = "Run nono with the nono 1Password service-account token";
         body = ''
           if test "$argv[1]" = "run"
               set -l real_pwd (pwd -P)
@@ -499,14 +504,14 @@ let
                   echo "nono: refusing to run from HOME or /; cd into a project directory first" >&2
                   return 1
               end
-              set -l token_file "$HOME/${agentTokenFile}"
+              set -l token_file "$HOME/${nonoTokenFile}"
               if not test -r "$token_file"
-                  echo "nono: missing 1Password agent service-account token at $token_file" >&2
+                  echo "nono: missing 1Password nono service-account token at $token_file" >&2
                   return 1
               end
               set -lx OP_SERVICE_ACCOUNT_TOKEN (string trim < "$token_file")
               if test -z "$OP_SERVICE_ACCOUNT_TOKEN"
-                  echo "nono: agent 1Password token file is empty: $token_file" >&2
+                  echo "nono: nono 1Password token file is empty: $token_file" >&2
                   return 1
               end
           end
@@ -522,12 +527,6 @@ let
         lockedWrapper
         researchWrapper
       ];
-
-      programs.onepassword-secrets.secrets.agentOpToken = {
-        reference = agentTokenRef;
-        path = agentTokenFile;
-        mode = "0600";
-      };
 
       # Rex server only runs in WSL/Linux. The Mac uses the Rex app; its CLI is
       # already provided by the app via terminal/default.nix.

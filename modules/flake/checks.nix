@@ -147,22 +147,14 @@ let
         && (hodorHm.programs.pi-coding-agent.package.version or "0") == "1.11.0";
       message = "pinned nono 0.84.0, pi 1.11.0, and the fish bootstrap function must be installed on hodor and dragula only";
     };
-    nono-agent-token-rendered-by-opnix = {
+    nono-token-provisioned-out-of-band = {
       assertion =
-        let
-          dragulaSecrets = dragulaHome.programs.onepassword-secrets.secrets;
-          hodorSecrets = hodorHm.programs.onepassword-secrets.secrets;
-        in
-        (dragulaSecrets ? agentOpToken)
-        && dragulaSecrets.agentOpToken.reference == "op://Infra/agent-dragula-token/token"
-        && dragulaSecrets.agentOpToken.path == ".config/pi-agent/op-token"
-        && dragulaSecrets.agentOpToken.mode == "0600"
-        && (hodorSecrets ? agentOpToken)
-        && hodorSecrets.agentOpToken.reference == "op://Infra/agent-hodor-token/token"
-        && hodorSecrets.agentOpToken.path == ".config/pi-agent/op-token"
-        && hodorSecrets.agentOpToken.mode == "0600"
-        && !(pequodHome.programs.onepassword-secrets.secrets ? agentOpToken);
-      message = "opnix must render each agent host's 1Password service-account token to ~/.config/pi-agent/op-token (0600) on hodor and dragula only";
+        !(dragulaHome.programs.onepassword-secrets.secrets ? agentOpToken)
+        && !(hodorHm.programs.onepassword-secrets.secrets ? agentOpToken)
+        && !(pequodHome.programs.onepassword-secrets.secrets ? agentOpToken)
+        && lib.hasInfix "$HOME/.config/nono/op-token" dragulaHome.programs.fish.functions.nono.body
+        && lib.hasInfix "$HOME/.config/nono/op-token" hodorHm.programs.fish.functions.nono.body;
+      message = "the nono service-account token must be provisioned out-of-band at ~/.config/nono/op-token, not rendered by opnix";
     };
     nono-pi-profile-installed-on-agent-hosts = {
       assertion =
@@ -178,6 +170,7 @@ let
               && builtins.elem "$HOME/.pi" profile.filesystem.allow
               && builtins.elem "$HOME/.config/git/config.local" profile.filesystem.read_file
               && builtins.all (path: builtins.elem path profile.filesystem.deny) [
+                "$HOME/.config/nono"
                 "$HOME/.config/pi-agent"
                 "$WORKDIR/.env"
                 "$WORKDIR/.env.*"
