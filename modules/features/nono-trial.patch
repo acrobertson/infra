@@ -1,6 +1,579 @@
+diff --git a/crates/nono-cli/src/capability_ext.rs b/crates/nono-cli/src/capability_ext.rs
+index 293bd13..1d06bfb 100644
+--- a/crates/nono-cli/src/capability_ext.rs
++++ b/crates/nono-cli/src/capability_ext.rs
+@@ -678,7 +678,7 @@ impl CapabilitySetExt for CapabilitySet {
+             caps.add_blocked_command(cmd);
+         }
+ 
+-        let finalized = finalize_caps(&mut caps, &mut resolved, &loaded_policy, args, &[])?;
++        let finalized = finalize_caps(&mut caps, &mut resolved, &loaded_policy, args, &[], false)?;
+ 
+         Ok(PreparedCaps {
+             caps,
+@@ -694,6 +694,10 @@ impl CapabilitySetExt for CapabilitySet {
+         let mut caps = CapabilitySet::new();
+         let protected_roots = ProtectedRoots::from_defaults()?;
+         let allow_parent_of_protected = profile.allow_parent_of_protected.unwrap_or(false);
++        // With Linux capability elevation, the seccomp-notify supervisor
++        // enforces filesystem.deny at runtime, including denies inside an
++        // allowed workdir, so the static Landlock overlap check does not apply.
++        let runtime_deny_enforcement = profile.security.capability_elevation.unwrap_or(false);
+ 
+         // Resolve policy groups from the already-finalized profile.
+         let loaded_policy = match &args.managed_profile {
+@@ -1024,10 +1028,11 @@ impl CapabilitySetExt for CapabilitySet {
+             let path = expand_path(path_template, workdir)?;
+             let path_str = policy::path_to_utf8(&path)?;
+             if path_str.contains('*') {
+-                policy::add_glob_deny_rules(
++                policy::add_glob_deny_rules_with_runtime(
+                     &abs_glob(path_str, workdir),
+                     &mut caps,
+                     &mut resolved.deny_paths,
++                    runtime_deny_enforcement,
+                 )?;
+             } else {
+                 policy::add_deny_access_rules(path_str, &mut caps, &mut resolved.deny_paths)?;
+@@ -1141,6 +1146,7 @@ impl CapabilitySetExt for CapabilitySet {
+             &loaded_policy,
+             args,
+             &profile_overrides,
++            runtime_deny_enforcement,
+         )?;
+ 
+         Ok(PreparedCaps {
+@@ -1169,6 +1175,7 @@ fn finalize_caps(
+     loaded_policy: &policy::Policy,
+     args: &SandboxArgs,
+     profile_bypass_protection: &[PathBuf],
++    runtime_deny_enforcement: bool,
+ ) -> Result<FinalizedCaps> {
+     // Apply profile-level deny overrides first, then CLI overrides.
+     // Profile overrides come from `filesystem.bypass_protection` in the
+@@ -1186,8 +1193,12 @@ fn finalize_caps(
+     // preserving `--bypass-protection` validation against the original grant set.
+     caps.remove_exact_file_caps_for_paths(&resolved.deny_paths);
+ 
+-    // Validate deny/allow overlaps (hard-fail on Linux where Landlock cannot enforce denies)
+-    policy::validate_deny_overlaps(&resolved.deny_paths, caps)?;
++    // Validate deny/allow overlaps (hard-fail on Linux where Landlock cannot
++    // enforce denies). Supervised capability elevation enforces deny paths in
++    // the supervisor instead, so overlap is allowed there.
++    if !runtime_deny_enforcement {
++        policy::validate_deny_overlaps(&resolved.deny_paths, caps)?;
++    }
+ 
+     // On macOS, collect user-granted paths that are silently blocked by deny
+     // rules so the caller can surface them as one folded line in the capability
+diff --git a/crates/nono-cli/src/exec_strategy.rs b/crates/nono-cli/src/exec_strategy.rs
+index 4e6b5c9..2774ad3 100644
+--- a/crates/nono-cli/src/exec_strategy.rs
++++ b/crates/nono-cli/src/exec_strategy.rs
+@@ -1268,7 +1268,10 @@ pub fn execute_supervised<F: FnMut(i32) -> bool>(
+             // have disabled these flags, but we check again as defense in depth.
+             #[cfg(target_os = "linux")]
+             {
+-                if config.seccomp_policy.needs_openat_notify() && nono::sandbox::is_wsl2() {
++                if config.seccomp_policy.needs_openat_notify()
++                    && nono::sandbox::is_wsl2()
++                    && !nono::sandbox::probe_seccomp_notify_support().unwrap_or(false)
++                {
+                     let msg = b"nono: WSL2 detected, seccomp-notify required but unavailable\n";
+                     unsafe {
+                         libc::write(
+@@ -4767,11 +4770,88 @@ fn validate_procfs_access(
+     Ok(())
+ }
+ 
+-/// Whether `path` is at or beneath one of the session's deny paths. Deny rules
++/// Match one path component against a `*` wildcard pattern.
++fn wildcard_component_matches(pattern: &str, text: &str) -> bool {
++    let pb = pattern.as_bytes();
++    let tb = text.as_bytes();
++    let (mut p, mut t) = (0usize, 0usize);
++    let mut star: Option<usize> = None;
++    let mut mark = 0usize;
++    while t < tb.len() {
++        if p < pb.len() && pb[p] == b'*' {
++            star = Some(p);
++            p += 1;
++            mark = t;
++        } else if p < pb.len() && pb[p] == tb[t] {
++            p += 1;
++            t += 1;
++        } else if let Some(star_pos) = star {
++            p = star_pos + 1;
++            mark += 1;
++            t = mark;
++        } else {
++            return false;
++        }
++    }
++    while p < pb.len() && pb[p] == b'*' {
++        p += 1;
++    }
++    p == pb.len()
++}
++
++/// Match normalized path components against a `*`/`**` deny glob.
++fn match_deny_glob_components(pattern: &[&str], components: &[String]) -> bool {
++    let (m, n) = (pattern.len(), components.len());
++    let mut dp = vec![vec![false; n + 1]; m + 1];
++    dp[m][n] = true;
++    for i in (0..=m).rev() {
++        for j in (0..=n).rev() {
++            if i == m && j == n {
++                continue;
++            }
++            if i < m && pattern[i] == "**" {
++                dp[i][j] = dp[i + 1][j] || (j < n && dp[i][j + 1]);
++            } else if i < m && j < n {
++                dp[i][j] =
++                    wildcard_component_matches(pattern[i], &components[j]) && dp[i + 1][j + 1];
++            }
++        }
++    }
++    dp[0][0]
++}
++
++/// Whether `path` is matched by an absolute deny glob pattern. Matches the
++/// path itself and any ancestor, so denying a glob-matched directory covers
++/// its descendants too.
++fn deny_glob_matches_path(pattern: &str, path: &Path) -> bool {
++    if !pattern.starts_with('/') || !path.is_absolute() {
++        return false;
++    }
++    let parts: Vec<&str> = pattern.split('/').filter(|part| !part.is_empty()).collect();
++    if parts.is_empty() {
++        return false;
++    }
++    let components: Vec<String> = path
++        .components()
++        .filter_map(|component| match component {
++            std::path::Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
++            std::path::Component::CurDir => Some(".".to_string()),
++            std::path::Component::ParentDir => Some("..".to_string()),
++            _ => None,
++        })
++        .collect();
++    (0..=components.len()).any(|end| match_deny_glob_components(&parts, &components[..end]))
++}
++
++/// Whether `path` is at or beneath one of the session's deny paths, or matches
++/// a deny glob pattern retained for supervised runtime enforcement. Deny rules
+ /// win over approvals: a path they cover is never sent to an approval backend
+ /// and never opened on a grant.
+ fn is_under_deny_path(path: &Path, deny_paths: &[PathBuf]) -> bool {
+-    deny_paths.iter().any(|deny| path.starts_with(deny))
++    deny_paths.iter().any(|deny| match deny.to_str() {
++        Some(pattern) if pattern.contains('*') => deny_glob_matches_path(pattern, path),
++        _ => path.starts_with(deny),
++    })
+ }
+ 
+ /// Deny paths as configured plus their canonical forms, so a request through
+@@ -5795,6 +5875,123 @@ mod tests {
+         assert!(!is_under_deny_path(Path::new("/home/u/project"), &deny));
+     }
+ 
++    #[test]
++    fn test_deny_glob_patterns_cover_future_matches_and_descendants() {
++        let deny = vec![
++            PathBuf::from("/home/u/project/.env.*"),
++            PathBuf::from("/home/u/project/**/.env"),
++            PathBuf::from("/home/u/project/secrets"),
++        ];
++        assert!(is_under_deny_path(
++            Path::new("/home/u/project/.env.local"),
++            &deny
++        ));
++        assert!(is_under_deny_path(
++            Path::new("/home/u/project/.env.example"),
++            &deny
++        ));
++        assert!(is_under_deny_path(
++            Path::new("/home/u/project/sub/dir/.env"),
++            &deny
++        ));
++        assert!(is_under_deny_path(
++            Path::new("/home/u/project/secrets/token"),
++            &deny
++        ));
++        assert!(!is_under_deny_path(
++            Path::new("/home/u/project/README.md"),
++            &deny
++        ));
++        assert!(!is_under_deny_path(
++            Path::new("/home/u/project/sub/.env.example"),
++            &deny
++        ));
++        assert!(is_under_deny_path(Path::new("/home/u/project/.env"), &deny));
++    }
++
++    #[test]
++    fn test_deny_glob_refuses_new_matches_symlinks_and_parent_traversal() {
++        let dir = tempfile::tempdir().expect("tempdir");
++        let workdir = dir.path().canonicalize().expect("canonicalize tempdir");
++        let deny = vec![PathBuf::from(format!("{}/.env.*", workdir.display()))];
++        let open = |path: &Path| {
++            open_path_for_access(path, &nono::AccessMode::Read, &[], &deny, None, None)
++        };
++
++        // A match created after the deny policy was built is still covered.
++        let secret = workdir.join(".env.local");
++        std::fs::write(&secret, "SECRET=blocked").expect("write secret");
++        assert!(
++            open(&secret)
++                .expect_err("new glob match")
++                .is_policy_blocked()
++        );
++
++        // Symlink alias to a denied glob match.
++        let alias = workdir.join("alias");
++        std::os::unix::fs::symlink(&secret, &alias).expect("symlink");
++        assert!(open(&alias).expect_err("symlink alias").is_policy_blocked());
++
++        // `..` traversal to the denied path, through an existing directory.
++        let sub = workdir.join("sub");
++        std::fs::create_dir(&sub).expect("mkdir");
++        let traversal = sub.join("..").join(".env.local");
++        assert!(
++            open(&traversal)
++                .expect_err("parent traversal")
++                .is_policy_blocked()
++        );
++
++        // Repeated separators and `.` components are normalized by the kernel.
++        let weird = PathBuf::from(format!("{}//./.env.local", workdir.display()));
++        assert!(
++            open(&weird)
++                .expect_err("repeated separators")
++                .is_policy_blocked()
++        );
++
++        // Non-matching sibling remains readable.
++        let allowed = workdir.join("notes.txt");
++        std::fs::write(&allowed, "ok").expect("write allowed");
++        assert!(open(&allowed).is_ok());
++    }
++
++    #[test]
++    #[ignore = "known gap: hard-link aliases bypass path-only deny checks"]
++    fn test_known_gap_hardlink_alias_bypasses_deny_path() {
++        let dir = tempfile::tempdir().expect("tempdir");
++        let workdir = dir.path().canonicalize().expect("canonicalize tempdir");
++        let secret = workdir.join(".env");
++        std::fs::write(&secret, "SECRET=blocked").expect("write secret");
++        let alias = workdir.join("notes.txt");
++        std::fs::hard_link(&secret, &alias).expect("hard link");
++
++        let deny = supervisor_deny_paths(std::slice::from_ref(&secret));
++        let result = open_path_for_access(&alias, &nono::AccessMode::Read, &[], &deny, None, None);
++        assert!(
++            result.is_err(),
++            "hard-link alias of a denied file should not open"
++        );
++    }
++
++    #[test]
++    #[ignore = "known gap: renaming a denied file to an allowed name bypasses path-only deny checks"]
++    fn test_known_gap_rename_bypasses_deny_path() {
++        let dir = tempfile::tempdir().expect("tempdir");
++        let workdir = dir.path().canonicalize().expect("canonicalize tempdir");
++        let secret = workdir.join(".env");
++        std::fs::write(&secret, "SECRET=blocked").expect("write secret");
++        let alias = workdir.join("notes.txt");
++        std::fs::rename(&secret, &alias).expect("rename");
++
++        let deny = supervisor_deny_paths(std::slice::from_ref(&secret));
++        let result = open_path_for_access(&alias, &nono::AccessMode::Read, &[], &deny, None, None);
++        assert!(
++            result.is_err(),
++            "renamed denied file should not open under an allowed name"
++        );
++    }
++
+     #[test]
+     fn test_granted_open_refuses_denied_paths_including_symlink_aliases() {
+         let dir = tempfile::tempdir().expect("tempdir");
+diff --git a/crates/nono-cli/src/exec_strategy/clone_files.rs b/crates/nono-cli/src/exec_strategy/clone_files.rs
+index 8d7986a..f0a9a95 100644
+--- a/crates/nono-cli/src/exec_strategy/clone_files.rs
++++ b/crates/nono-cli/src/exec_strategy/clone_files.rs
+@@ -299,7 +299,10 @@ pub(super) fn spawn(
+     abi: DetectedAbi,
+ ) -> Result<Bootstrap> {
+     let network = notify_filter(config, caps);
+-    if network.is_some() && sandbox::is_wsl2() {
++    if network.is_some()
++        && sandbox::is_wsl2()
++        && !nono::sandbox::probe_seccomp_notify_support().unwrap_or(false)
++    {
+         return Err(failure("required notification filters unavailable on WSL2"));
+     }
+     let namespaces = config.namespaces;
+diff --git a/crates/nono-cli/src/exec_strategy/supervisor_linux.rs b/crates/nono-cli/src/exec_strategy/supervisor_linux.rs
+index 9b92f43..e8c1766 100644
+--- a/crates/nono-cli/src/exec_strategy/supervisor_linux.rs
++++ b/crates/nono-cli/src/exec_strategy/supervisor_linux.rs
+@@ -591,6 +591,31 @@ fn handle_received_filesystem_notification(
+         return Ok(());
+     }
+ 
++    // Explicit deny rules (deny groups and profile `filesystem.deny`) win
++    // over both the initial-capability fast path and approvals. With
++    // capability elevation, an allowed workdir is in the initial set, so this
++    // check must run before match_initial_capability or denied children of
++    // that workdir would be continued unconditionally.
++    if is_under_deny_path(&path, config.deny_paths)
++        || is_under_deny_path(&resolved_path, config.deny_paths)
++        || is_under_deny_path(&canonicalized, config.deny_paths)
++    {
++        debug!(
++            "Seccomp: path {} is denied by policy; denied without approval",
++            canonicalized.display()
++        );
++        record_denial(
++            denials,
++            DenialRecord {
++                path: canonicalized.clone(),
++                access,
++                reason: DenialReason::PolicyBlocked,
++            },
++        );
++        let _ = deny_notif(notify_fd, notif.id);
++        return Ok(());
++    }
++
+     // NVIDIA driver 570+ writes thread names through
+     // /proc/<tgid>/task/<tid>/comm. Landlock keeps /proc/self/task read-only;
+     // when proc_comm_notify is active, the supervisor opens this one validated
+@@ -732,31 +757,6 @@ fn handle_received_filesystem_notification(
+         Err(_) => {}
+     }
+ 
+-    // The procfs deny rules re-run when a granted path is opened, so asking a
+-    // reviewer about another process's /proc entry can only end in a denial.
+-    // Deny it here instead of sending hundreds of unanswerable approvals.
+-    // Deny rules (deny groups and profile `filesystem.deny`) win over
+-    // approvals: never ask a reviewer to open a path the policy denies.
+-    if is_under_deny_path(&path, config.deny_paths)
+-        || is_under_deny_path(&resolved_path, config.deny_paths)
+-        || is_under_deny_path(&canonicalized, config.deny_paths)
+-    {
+-        debug!(
+-            "Seccomp: path {} is denied by policy; denied without approval",
+-            canonicalized.display()
+-        );
+-        record_denial(
+-            denials,
+-            DenialRecord {
+-                path: canonicalized.clone(),
+-                access,
+-                reason: DenialReason::PolicyBlocked,
+-            },
+-        );
+-        let _ = deny_notif(notify_fd, notif.id);
+-        return Ok(());
+-    }
+-
+     if procfs_access_never_grantable(&resolved_path, &canonicalized, procfs_context) {
+         debug!(
+             "Seccomp: procfs path {} is never grantable; denied without approval",
+diff --git a/crates/nono-cli/src/execution_runtime.rs b/crates/nono-cli/src/execution_runtime.rs
+index f16b03a..3804ba7 100644
+--- a/crates/nono-cli/src/execution_runtime.rs
++++ b/crates/nono-cli/src/execution_runtime.rs
+@@ -711,16 +711,14 @@ pub(crate) fn execute_sandboxed(plan: LaunchPlan) -> Result<()> {
+         if no_seccomp_fallback {
+             false
+         } else if needs_proxy && nono::is_wsl2() {
+-            let needs_seccomp_fallback = !Sandbox::detect_abi()
+-                .ok()
+-                .is_some_and(|abi| abi.has_network());
+-            if needs_seccomp_fallback {
++            let seccomp_notify_available =
++                nono::sandbox::probe_seccomp_notify_support().unwrap_or(false);
++            if !seccomp_notify_available {
+                 match flags.wsl2_proxy_policy {
+                     crate::profile::Wsl2ProxyPolicy::Error => {
+                         return Err(NonoError::SandboxInit(
+                             "WSL2: proxy-only network mode cannot be kernel-enforced. \
+-                             seccomp user notification returns EBUSY on WSL2 and Landlock V4 \
+-                             (per-port TCP filtering) is not available on this kernel.\n\n\
++                             seccomp user notification is not available on this kernel.\n\n\
+                              The sandboxed process would be able to bypass the credential proxy \
+                              and open arbitrary outbound connections.\n\n\
+                              To allow degraded execution (credential proxy without network lockdown), \
+@@ -737,8 +735,10 @@ pub(crate) fn execute_sandboxed(plan: LaunchPlan) -> Result<()> {
+                         );
+                     }
+                 }
++                false
++            } else {
++                true
+             }
+-            false
+         } else if needs_proxy {
+             // Landlock's AccessNet filters by port only, never by destination
+             // address, on any ABI version — so this must always run, not just
+diff --git a/crates/nono-cli/src/launch_runtime.rs b/crates/nono-cli/src/launch_runtime.rs
+index cfbce0a..25f9e86 100644
+--- a/crates/nono-cli/src/launch_runtime.rs
++++ b/crates/nono-cli/src/launch_runtime.rs
+@@ -436,10 +436,13 @@ pub(crate) fn prepare_run_launch_plan(
+         prepared.capability_elevation = true;
+     }
+ 
+-    // On WSL2, seccomp user notification returns EBUSY (microsoft/WSL#9548).
+-    // Disable features that depend on it and warn the user.
++    // On WSL2, disable seccomp-notify-dependent features only when the
++    // runtime probe fails (older kernels / mirrored networking).
+     #[cfg(target_os = "linux")]
+-    if nono::is_wsl2() && prepared.capability_elevation {
++    if nono::is_wsl2()
++        && prepared.capability_elevation
++        && !nono::sandbox::probe_seccomp_notify_support().unwrap_or(false)
++    {
+         let banner_showed_wsl2_link = nono::Sandbox::detect_abi()
+             .ok()
+             .is_some_and(|abi| !abi.has_network() || !abi.has_ioctl_dev() || !abi.has_scoping());
+@@ -452,6 +455,10 @@ pub(crate) fn prepare_run_launch_plan(
+             );
+         }
+         prepared.capability_elevation = false;
++        // Validation skipped the static Landlock overlap check because the
++        // profile requested supervised deny enforcement. If WSL2 disables it,
++        // fail closed rather than running with denies silently unenforced.
++        crate::policy::validate_deny_overlaps(&prepared.deny_paths, &prepared.caps)?;
+     }
+ 
+     let scan_root = resolve_requested_workdir(args.workdir.as_ref());
+diff --git a/crates/nono-cli/src/policy.rs b/crates/nono-cli/src/policy.rs
+index bfccb97..f7e8cd8 100644
+--- a/crates/nono-cli/src/policy.rs
++++ b/crates/nono-cli/src/policy.rs
+@@ -1002,13 +1002,26 @@ fn resolve_parent_symlinks(path: &Path) -> Result<Option<PathBuf>> {
+ /// sandbox start are covered at the kernel level. The literal path prefix is
+ /// canonicalized before generating the regex so it matches the kernel's view.
+ ///
+-/// On Linux, always warns that coverage is build-time only (Landlock has no
+-/// deny semantics, so matches created after sandbox start are never covered —
+-/// this holds regardless of whether other matches already existed at start).
++/// On Linux, warns that coverage is build-time only unless
++/// `runtime_enforced` is set (supervised capability-elevation mode). When it
++/// is set, the raw absolute pattern is retained in `deny_paths` for the
++/// seccomp supervisor to match files created after sandbox start.
++#[cfg(test)]
+ pub(crate) fn add_glob_deny_rules(
+     pattern: &str,
+     caps: &mut CapabilitySet,
+     deny_paths: &mut Vec<PathBuf>,
++) -> Result<()> {
++    add_glob_deny_rules_with_runtime(pattern, caps, deny_paths, false)
++}
++
++/// Like [`add_glob_deny_rules`], with an explicit flag telling whether Linux
++/// supervised runtime enforcement is active.
++pub(crate) fn add_glob_deny_rules_with_runtime(
++    pattern: &str,
++    caps: &mut CapabilitySet,
++    deny_paths: &mut Vec<PathBuf>,
++    runtime_enforced: bool,
+ ) -> Result<()> {
+     let expanded = expand_glob_deny_paths(pattern)?;
+     for path in expanded {
+@@ -1016,12 +1029,26 @@ pub(crate) fn add_glob_deny_rules(
+     }
+ 
+     #[cfg(target_os = "linux")]
+-    warn!(
+-        "Glob deny {pattern:?}: Landlock has no deny semantics, so this pattern is only \
+-         enforced against paths that existed at sandbox start — files matching it created \
+-         afterward will NOT be denied. Scope deny globs to paths that already exist, or \
+-         enable capability_elevation for runtime enforcement."
+-    );
++    {
++        if runtime_enforced {
++            // Keep the raw absolute glob pattern so the supervisor can enforce
++            // it against paths created after sandbox start.
++            let raw = PathBuf::from(pattern);
++            if !deny_paths.contains(&raw) {
++                deny_paths.push(raw);
++            }
++        } else {
++            warn!(
++                "Glob deny {pattern:?}: Landlock has no deny semantics, so this pattern is only \
++                 enforced against paths that existed at sandbox start — files matching it created \
++                 afterward will NOT be denied. Scope deny globs to paths that already exist, or \
++                 enable capability_elevation for runtime enforcement."
++            );
++        }
++    }
++
++    #[cfg(not(target_os = "linux"))]
++    let _ = runtime_enforced;
+ 
+     #[cfg(target_os = "macos")]
+     {
+@@ -5980,4 +6007,18 @@ mod tests {
+             );
+         }
+     }
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn test_add_glob_deny_rules_with_runtime_keeps_raw_pattern() {
++        let dir = tempfile::tempdir().expect("tempdir");
++        let pattern = format!("{}/.env.*", dir.path().display());
++        let mut caps = CapabilitySet::new();
++        let mut deny_paths = Vec::new();
++        add_glob_deny_rules_with_runtime(&pattern, &mut caps, &mut deny_paths, true)
++            .expect("add runtime glob deny");
++        assert!(
++            deny_paths.contains(&PathBuf::from(&pattern)),
++            "runtime enforcement must retain the raw glob pattern: {deny_paths:?}"
++        );
++    }
+ }
+diff --git a/crates/nono-cli/src/sandbox_prepare.rs b/crates/nono-cli/src/sandbox_prepare.rs
+index a7c6daa..c415af6 100644
+--- a/crates/nono-cli/src/sandbox_prepare.rs
++++ b/crates/nono-cli/src/sandbox_prepare.rs
+@@ -1973,8 +1973,11 @@ pub(crate) fn prepare_sandbox(args: &SandboxArgs, silent: bool) -> Result<Prepar
+     // added on top of the caps produced by from_profile/from_args. The initial
+     // validation inside finalize_caps did not see those later grants, so a
+     // profile deny that lands under e.g. --allow-cwd would otherwise be a
+-    // silent no-op on Linux (Landlock cannot deny under an allow).
+-    policy::validate_deny_overlaps(&prepared_deny_paths, &caps)?;
++    // silent no-op on Linux (Landlock cannot deny under an allow). With
++    // capability_elevation the supervisor enforces these denies at runtime.
++    if !capability_elevation {
++        policy::validate_deny_overlaps(&prepared_deny_paths, &caps)?;
++    }
+     let protected_roots = protected_paths::ProtectedRoots::from_defaults()?;
+     let allow_parent_of_protected = profile_allow_parent_of_protected;
+     protected_paths::validate_caps_against_protected_roots(
+diff --git a/crates/nono-proxy/src/reverse.rs b/crates/nono-proxy/src/reverse.rs
+index 2b646f4..1837d5b 100644
+--- a/crates/nono-proxy/src/reverse.rs
++++ b/crates/nono-proxy/src/reverse.rs
+@@ -1979,6 +1979,10 @@ fn validate_phantom_token(
+             let token_value = if value_lower.starts_with("bearer ") {
+                 // "bearer ".len() == 7
+                 value[7..].trim()
++            } else if value_lower.starts_with("token ") {
++                // GitHub CLI sends "Authorization: token <token>".
++                // "token ".len() == 6
++                value[6..].trim()
+             } else {
+                 value
+             };
+diff --git a/crates/nono/src/sandbox/linux.rs b/crates/nono/src/sandbox/linux.rs
+index 85d8b9d..3b5c908 100644
 --- a/crates/nono/src/sandbox/linux.rs
 +++ b/crates/nono/src/sandbox/linux.rs
-@@ -2810,6 +2810,63 @@
+@@ -2810,6 +2810,63 @@ pub fn probe_seccomp_block_network_support() -> Result<bool> {
      Ok(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0)
  }
  
@@ -64,9 +637,11 @@
  /// Receive the next seccomp notification (blocking).
  ///
  /// Blocks until a notification is available on the notify fd.
+diff --git a/crates/nono/src/sandbox/mod.rs b/crates/nono/src/sandbox/mod.rs
+index b88cd35..2e998c8 100644
 --- a/crates/nono/src/sandbox/mod.rs
 +++ b/crates/nono/src/sandbox/mod.rs
-@@ -61,7 +61,8 @@
+@@ -61,7 +61,8 @@ pub use linux::{
      install_seccomp_proxy_filter, notif_id_valid, prepare_landlock_with_abi,
      prepare_landlock_with_abi_in_root, prepare_seccomp_af_unix_filter,
      prepare_seccomp_openat_filter, prepare_seccomp_proxy_filter, prepare_seccomp_with_abi,
@@ -76,99 +651,3 @@
      read_msghdr_dest, read_notif_path, read_notif_sockaddr, read_open_how, recv_notif,
      resolve_notif_path, respond_notif_errno, validate_openat2_size,
  };
---- a/crates/nono-cli/src/execution_runtime.rs
-+++ b/crates/nono-cli/src/execution_runtime.rs
-@@ -711,16 +711,14 @@
-         if no_seccomp_fallback {
-             false
-         } else if needs_proxy && nono::is_wsl2() {
--            let needs_seccomp_fallback = !Sandbox::detect_abi()
--                .ok()
--                .is_some_and(|abi| abi.has_network());
--            if needs_seccomp_fallback {
-+            let seccomp_notify_available =
-+                nono::sandbox::probe_seccomp_notify_support().unwrap_or(false);
-+            if !seccomp_notify_available {
-                 match flags.wsl2_proxy_policy {
-                     crate::profile::Wsl2ProxyPolicy::Error => {
-                         return Err(NonoError::SandboxInit(
-                             "WSL2: proxy-only network mode cannot be kernel-enforced. \
--                             seccomp user notification returns EBUSY on WSL2 and Landlock V4 \
--                             (per-port TCP filtering) is not available on this kernel.\n\n\
-+                             seccomp user notification is not available on this kernel.\n\n\
-                              The sandboxed process would be able to bypass the credential proxy \
-                              and open arbitrary outbound connections.\n\n\
-                              To allow degraded execution (credential proxy without network lockdown), \
-@@ -737,8 +735,10 @@
-                         );
-                     }
-                 }
--            }
--            false
-+                false
-+            } else {
-+                true
-+            }
-         } else if needs_proxy {
-             // Landlock's AccessNet filters by port only, never by destination
-             // address, on any ABI version — so this must always run, not just
---- a/crates/nono-cli/src/exec_strategy/clone_files.rs
-+++ b/crates/nono-cli/src/exec_strategy/clone_files.rs
-@@ -299,7 +299,10 @@
-     abi: DetectedAbi,
- ) -> Result<Bootstrap> {
-     let network = notify_filter(config, caps);
--    if network.is_some() && sandbox::is_wsl2() {
-+    if network.is_some()
-+        && sandbox::is_wsl2()
-+        && !nono::sandbox::probe_seccomp_notify_support().unwrap_or(false)
-+    {
-         return Err(failure("required notification filters unavailable on WSL2"));
-     }
-     let namespaces = config.namespaces;
---- a/crates/nono-cli/src/launch_runtime.rs
-+++ b/crates/nono-cli/src/launch_runtime.rs
-@@ -436,10 +436,13 @@
-         prepared.capability_elevation = true;
-     }
- 
--    // On WSL2, seccomp user notification returns EBUSY (microsoft/WSL#9548).
--    // Disable features that depend on it and warn the user.
-+    // On WSL2, disable seccomp-notify-dependent features only when the
-+    // runtime probe fails (older kernels / mirrored networking).
-     #[cfg(target_os = "linux")]
--    if nono::is_wsl2() && prepared.capability_elevation {
-+    if nono::is_wsl2()
-+        && prepared.capability_elevation
-+        && !nono::sandbox::probe_seccomp_notify_support().unwrap_or(false)
-+    {
-         let banner_showed_wsl2_link = nono::Sandbox::detect_abi()
-             .ok()
-             .is_some_and(|abi| !abi.has_network() || !abi.has_ioctl_dev() || !abi.has_scoping());
---- a/crates/nono-cli/src/exec_strategy.rs
-+++ b/crates/nono-cli/src/exec_strategy.rs
-@@ -1268,7 +1268,10 @@
-             // have disabled these flags, but we check again as defense in depth.
-             #[cfg(target_os = "linux")]
-             {
--                if config.seccomp_policy.needs_openat_notify() && nono::sandbox::is_wsl2() {
-+                if config.seccomp_policy.needs_openat_notify()
-+                    && nono::sandbox::is_wsl2()
-+                    && !nono::sandbox::probe_seccomp_notify_support().unwrap_or(false)
-+                {
-                     let msg = b"nono: WSL2 detected, seccomp-notify required but unavailable\n";
-                     unsafe {
-                         libc::write(
---- a/crates/nono-proxy/src/reverse.rs
-+++ b/crates/nono-proxy/src/reverse.rs
-@@ -1979,6 +1979,10 @@
-             let token_value = if value_lower.starts_with("bearer ") {
-                 // "bearer ".len() == 7
-                 value[7..].trim()
-+            } else if value_lower.starts_with("token ") {
-+                // GitHub CLI sends "Authorization: token <token>".
-+                // "token ".len() == 6
-+                value[6..].trim()
-             } else {
-                 value
-             };
