@@ -18,11 +18,12 @@ let
 
       piPackage = pkgs.unstable.pi-coding-agent;
 
-      # Carry small local patches for nono 0.84.0: a runtime probe for WSL2
+      # Carry local patches for nono 0.84.0: a runtime probe for WSL2
       # seccomp-notify (6.18 NAT supports it; nono statically gates WSL2),
       # recognizing GitHub CLI's "Authorization: token <phantom>" scheme
-      # (needed on both hosts), and supervised Linux deny-within-allow
-      # enforcement for capability_elevation. See
+      # (needed on both hosts), supervised Linux deny-within-allow
+      # enforcement for capability_elevation, and wildcard TLS-intercept
+      # route-filter matching for allow_domain entries with endpoints. See
       # docs/plans/nono-pi-runtime-trial.md.
       nonoPackage = pkgs.unstable.nono.overrideAttrs (old: {
         patches = (old.patches or [ ]) ++ [ ./nono-trial.patch ];

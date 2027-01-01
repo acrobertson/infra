@@ -569,6 +569,95 @@ index 2b646f4..1837d5b 100644
              } else {
                  value
              };
+diff --git a/crates/nono-proxy/src/server.rs b/crates/nono-proxy/src/server.rs
+index 2ecc270..4fd4b3f 100644
+--- a/crates/nono-proxy/src/server.rs
++++ b/crates/nono-proxy/src/server.rs
+@@ -777,6 +777,29 @@ impl Drop for ProxyHandle {
+     }
+ }
+ 
++/// Build the allowlist for the TLS-intercept route filter.
++///
++/// Route upstreams are stored as `host:port`. Exact entries match through
++/// `ProxyFilter`'s `host:port` fallback, but a bare wildcard entry such as
++/// `*:443` (from an `allow_domain` `*` entry with endpoint rules) is not a
++/// valid hostname pattern in `host_pattern_matches`. Include the bare
++/// wildcard hostname too so wildcard routes remain reachable when intercepted.
++fn route_filter_hosts(
++    route_hosts: &std::collections::HashSet<String>,
++    oauth_hosts: impl IntoIterator<Item = String>,
++) -> Vec<String> {
++    let mut hosts: Vec<String> = route_hosts.iter().cloned().collect();
++    for host_port in route_hosts {
++        if let Some((host, _port)) = host_port.rsplit_once(':')
++            && host.contains('*')
++        {
++            hosts.push(host.to_string());
++        }
++    }
++    hosts.extend(oauth_hosts);
++    hosts
++}
++
+ fn merge_no_proxy_hosts(
+     smart_no_proxy_hosts: &[String],
+     profile_no_proxy: &[String],
+@@ -1445,8 +1468,7 @@ pub async fn start_with_network_approval(
+     }
+     .with_denied_hosts(&config.denied_hosts)
+     .with_loopback_denied(config.deny_loopback_destinations);
+-    let mut route_allowed_hosts: Vec<String> = route_hosts.iter().cloned().collect();
+-    route_allowed_hosts.extend(oauth_capture_store.host_ports());
++    let route_allowed_hosts = route_filter_hosts(&route_hosts, oauth_capture_store.host_ports());
+     let route_filter = ProxyFilter::new_strict(&route_allowed_hosts)
+         .with_denied_hosts(&config.denied_hosts)
+         .with_loopback_denied(config.deny_loopback_destinations);
+@@ -2733,6 +2755,44 @@ async fn enforce_forward_http_endpoint_rules(
+ #[allow(clippy::unwrap_used)]
+ mod tests {
+ 
++    #[test]
++    fn test_route_filter_hosts_adds_bare_wildcard_for_intercept() {
++        let mut route_hosts = std::collections::HashSet::new();
++        route_hosts.insert("*:443".to_string());
++        let hosts = route_filter_hosts(&route_hosts, std::iter::empty());
++        assert!(hosts.contains(&"*".to_string()), "hosts: {hosts:?}");
++
++        let filter = ProxyFilter::new_strict(&hosts);
++        assert!(
++            filter.check_host_with_ips("example.com", &[]).is_allowed(),
++            "wildcard endpoint route must allow arbitrary hosts in intercept filter"
++        );
++    }
++
++    #[test]
++    fn test_route_filter_hosts_adds_bare_subdomain_wildcard() {
++        let mut route_hosts = std::collections::HashSet::new();
++        route_hosts.insert("*.example.com:443".to_string());
++        route_hosts.insert("api.openai.com:443".to_string());
++        let hosts = route_filter_hosts(&route_hosts, std::iter::empty());
++        assert!(
++            hosts.contains(&"*.example.com".to_string()),
++            "hosts: {hosts:?}"
++        );
++        assert!(
++            !hosts.contains(&"api.openai.com".to_string()),
++            "exact route host should stay port-scoped: {hosts:?}"
++        );
++
++        let filter = ProxyFilter::new_strict(&hosts);
++        assert!(
++            filter
++                .check_host_with_ips("sub.example.com", &[])
++                .is_allowed()
++        );
++        assert!(!filter.check_host_with_ips("evil.test", &[]).is_allowed());
++    }
++
+     /// Mock origin that records each full request head it receives.
+     async fn spawn_recording_upstream() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
 diff --git a/crates/nono/src/sandbox/linux.rs b/crates/nono/src/sandbox/linux.rs
 index 85d8b9d..3b5c908 100644
 --- a/crates/nono/src/sandbox/linux.rs
