@@ -517,8 +517,13 @@ let
                   echo "nono: nono 1Password token file is empty: $token_file" >&2
                   return 1
               end
+              # Keep the invocation inside this block: fish's `set -l` is
+              # block-scoped, so exporting the token inside the `if` and
+              # calling `command nono` outside it would drop the variable.
+              command nono $argv
+          else
+              command nono $argv
           end
-          command nono $argv
         '';
       };
 
